@@ -1,0 +1,12 @@
+[EXTENSIONS.crazyflie]
+id_format = "{0:02}"
+connections = ["crazyradio://0/80/2M/E7E7E7E7"]
+debug = false
+status_interval = 0.5
+takeoff_altitude = 1.0
+testing = false
+
+[EXTENSIONS.crazyflie.fence]
+enabled = true
+distance = 1
+action = "none"

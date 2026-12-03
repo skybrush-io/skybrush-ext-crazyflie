@@ -1,0 +1,9 @@
+# Changes here will be overwritten by Copier
+_commit: 1.3.3
+_src_path: gh:skybrush-io/skybrush-ext-template
+extension_class_name: CrazyflieDronesExtension
+extension_description: Support for Crazyflie drones
+extension_name: crazyflie
+module_name: skybrush_ext_crazyflie
+user_email: tamas@collmot.com
+user_name: Tamas Nepusz
