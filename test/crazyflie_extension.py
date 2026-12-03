@@ -15,6 +15,7 @@ from flockwave.server.testing import RecordingMessageHub
 from trio import open_nursery
 from trio.testing import wait_all_tasks_blocked
 
+from skybrush_ext_crazyflie.config import CrazyflieDronesExtensionConfig
 from skybrush_ext_crazyflie.driver import CrazyflieDriver
 from skybrush_ext_crazyflie.extension import CrazyflieDronesExtension
 
@@ -51,7 +52,9 @@ async def running_crazyflie_extension(
     )
     driver = ext._driver
     assert driver is not None
-    configuration = {"connections": [], "positioning": positioning}
+    configuration = CrazyflieDronesExtensionConfig.model_validate(
+        {"connections": [], "positioning": positioning}
+    )
     ext.configure_driver(driver, configuration)
 
     async with open_nursery() as nursery:

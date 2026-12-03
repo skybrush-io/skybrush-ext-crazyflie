@@ -4,7 +4,6 @@ from contextlib import AsyncExitStack, ExitStack
 from errno import EACCES
 from functools import partial
 from struct import Struct
-from typing import Any
 
 from flockwave.connections.factory import create_connection
 from flockwave.server.ext.base import UAVExtension
@@ -13,8 +12,9 @@ from flockwave.server.model import ConnectionPurpose
 from trio import open_memory_channel, open_nursery
 from trio.abc import ReceiveChannel, SendChannel
 
+from .config import CrazyflieDronesExtensionConfig
 from .connection import BroadcasterFunction, CrazyradioConnection
-from .crtp_extensions import DRONE_SHOW_PORT, DroneShowCommand, FenceAction
+from .crtp_extensions import DRONE_SHOW_PORT, DroneShowCommand
 from .driver import CrazyflieDriver, CrazyflieUAV
 from .fence import FenceConfiguration
 from .led_lights import CrazyflieLEDLightConfigurationManager, LightConfiguration
@@ -32,9 +32,9 @@ from .loco_lps import (
 )
 from .mocap import CrazyflieMocapFrameHandler
 from .scanning import CrazyradioScannerTask, ScannerTaskEvent
-from .types import ControllerType, PositioningSystemType
+from .types import PositioningSystemType
 
-__all__ = ("construct", "schema")
+__all__ = ("CrazyflieDronesExtension",)
 
 
 class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
@@ -45,7 +45,7 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
         return CrazyflieDriver(cache=self.get_cache_dir())
 
     def configure_driver(
-        self, driver: CrazyflieDriver, configuration: dict[str, Any]
+        self, driver: CrazyflieDriver, configuration: CrazyflieDronesExtensionConfig
     ) -> None:
         """Configures the driver that will manage the UAVs created by
         this extension.
@@ -56,37 +56,20 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
         """
         assert self.log is not None
 
-        driver.debug = bool(configuration.get("debug", False))
-        driver.fence_config = FenceConfiguration.from_json(configuration.get("fence"))
-        driver.id_format = configuration.get("id_format", "{0}")
+        driver.debug = configuration.debug
+        driver.fence_config = FenceConfiguration.from_config(configuration.fence)
+        driver.id_format = configuration.id_format
         driver.log = self.log
-        driver.status_interval = float(configuration.get("status_interval", 0.5))
-        driver.takeoff_altitude = float(configuration.get("takeoff_altitude", 1.0))
-        driver.use_test_mode = bool(configuration.get("testing", False))
+        driver.positioning_system_type = configuration.positioning
+        driver.status_interval = configuration.status_interval
+        driver.takeoff_altitude = configuration.takeoff_altitude
+        driver.use_test_mode = configuration.testing
 
-        positioning_spec = configuration.get("positioning")
-        try:
-            driver.positioning_system_type = PositioningSystemType.from_json(
-                positioning_spec
-            )
-        except ValueError:
-            self.log.warning(
-                f"Unknown positioning system in configuration: {positioning_spec!r}, "
-                f"assuming {PositioningSystemType.UWB.describe()}"
-            )
-            driver.positioning_system_type = PositioningSystemType.UWB
-
-        controller_spec = configuration.get("controller")
-        try:
-            preferred_controller = ControllerType.from_json(controller_spec)
-        except ValueError:
-            self.log.warning(
-                f"Unknown preferred controller in configuration: {controller_spec!r}"
-            )
-        else:
+        preferred_controller = configuration.preferred_controller
+        if preferred_controller is not None:
             driver.preferred_controller = preferred_controller
 
-    async def run(self, app, configuration):
+    async def run(self, app, configuration: CrazyflieDronesExtensionConfig):
         assert self.log is not None
 
         from aiocflib.crtp.drivers import init_drivers
@@ -95,7 +78,7 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
 
         init_drivers()
 
-        connection_config = configuration.get("connections", [])
+        connection_config = configuration.connections
         radio_indices: list[int] = []
         for spec in connection_config:
             index = CrazyradioConnection.parse_radio_index_from_uri(spec)
@@ -136,7 +119,7 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
 
             return await self._run(app, configuration)
 
-    async def _run(self, app, configuration):
+    async def _run(self, app, configuration: CrazyflieDronesExtensionConfig):
         assert self.app is not None
         assert self._driver is not None
         assert self.log is not None
@@ -144,7 +127,7 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
         signals = self.app.import_api("signals")
         lps_api = self.app.import_api("lps", LocalPositioningSystemsExtensionAPI)
 
-        connection_config = configuration.get("connections", [])
+        connection_config = configuration.connections
 
         # Create a channel that will be used to create new UAVs as needed
         new_uav_rx_channel: ReceiveChannel[ScannerTaskEvent]
@@ -366,138 +349,3 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
 
         # Send the configuration to the driver to handle it
         led_manager.notify_config_changed(config)
-
-
-construct = CrazyflieDronesExtension
-schema = {
-    "properties": {
-        "connections": {
-            "title": "Connection URLs",
-            "type": "array",
-            "format": "table",
-            "items": {"type": "string"},
-        },
-        "controller": {
-            "title": "Controller type",
-            "type": "string",
-            "default": "none",
-            "enum": ["none", "auto", "pid", "mellinger", "indi", "brescianini"],
-            "options": {
-                "enum_titles": [
-                    "Do not change the settings on the drone",
-                    "Let the firmware select automatically",
-                    "Use PID controller",
-                    "Use Mellinger controller",
-                    "Use INDI controller",
-                    "Use Brescianini controller",
-                ],
-            },
-            "description": (
-                "Specifies the controller to select on the drone after a show "
-                "upload. This is an advanced option."
-            ),
-            "propertyOrder": 2000,
-        },
-        "positioning": {
-            "title": "Positioning system",
-            "type": "string",
-            "default": PositioningSystemType.UWB.value,
-            "enum": [system.value for system in PositioningSystemType],
-            "options": {
-                "enum_titles": [system.describe() for system in PositioningSystemType],
-            },
-            "description": (
-                "Specifies the positioning system that the drones use. All "
-                "drones are assumed to use the same positioning system."
-            ),
-        },
-        "debug": {
-            "type": "boolean",
-            "title": "Debug mode",
-            "format": "checkbox",
-            "propertyOrder": 2000,
-        },
-        "fence": {
-            "type": "object",
-            "title": "Safety fence",
-            "description": (
-                "Before a show, an axis-aligned safety fence can optionally "
-                "be configured on each Crazyflie drone based on its own "
-                "trajectory in the show, and a safety action may be taken by "
-                "the drone when it detects that the fence has been breached."
-            ),
-            "properties": {
-                "enabled": {
-                    "type": "boolean",
-                    "title": "Enabled",
-                    "default": True,
-                    "format": "checkbox",
-                    "propertyOrder": 10,
-                },
-                "distance": {
-                    "type": "number",
-                    "title": "Safety fence distance, in meters",
-                    "minimum": 0,
-                    "default": 1,
-                    "description": (
-                        "The distance between the bounding box of the trajectory "
-                        "and the safety fence. Recommended setting is at least 1 "
-                        "meter for Lighthouse positioning and at least 2 meters "
-                        "for UWB positioning. Zero or negative values turn off "
-                        "the safety fence even if it is otherwise enabled above."
-                    ),
-                    "propertyOrder": 1500,
-                },
-                "action": {
-                    "type": "string",
-                    "title": "Action taken when fence is breached",
-                    "enum": FenceAction.get_valid_string_values_in_config_schema(),
-                    "options": {
-                        "enum_titles": [action.describe() for action in FenceAction]
-                    },
-                    "default": "none",
-                },
-            },
-        },
-        "id_format": {
-            "type": "string",
-            "default": "{0}",
-            "title": "ID format",
-            "description": (
-                "Python format string that determines the format of the IDs of "
-                "the drones created by this extension."
-            ),
-        },
-        "status_interval": {
-            "type": "number",
-            "minimum": 0.1,
-            "default": 0.5,
-            "title": "Interval between status packets",
-            "description": (
-                "Length of the time interval between two consecutive attempts "
-                "to retrieve status information from a Crazyflie show drone. "
-                "E.g., 0.5 = 0.5 seconds = two status reports per second."
-            ),
-        },
-        "takeoff_altitude": {
-            "type": "number",
-            "minimum": 0.1,
-            "default": 1.0,
-            "title": "Takeoff altitude",
-            "description": (
-                "Altitude that a drone should take off to when receiving a "
-                "takeoff command without a specified altitude, in meters."
-            ),
-        },
-        "testing": {
-            "type": "boolean",
-            "title": "Testing mode",
-            "description": (
-                "Tick this checkbox to prevent the Crazyflie drones from "
-                "starting their motors while testing a show file"
-            ),
-            "format": "checkbox",
-            "propertyOrder": 2000,
-        },
-    }
-}

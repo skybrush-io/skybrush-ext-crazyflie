@@ -1,4 +1,5 @@
 [EXTENSIONS.crazyflie]
+enabled = true
 id_format = "{0:02}"
 connections = ["crazyradio://0/80/2M/E7E7E7E7"]
 debug = false

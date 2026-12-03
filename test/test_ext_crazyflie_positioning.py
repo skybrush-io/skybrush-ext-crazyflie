@@ -9,8 +9,10 @@ from unittest.mock import MagicMock
 from aiocflib.crazyflie.localization import LocalizationChannel
 from flockwave.server.ext.motion_capture import MotionCaptureFrame
 from flockwave.server.testing import RecordingMessageHub
+from pydantic import ValidationError
 from pytest import mark, raises
 
+from skybrush_ext_crazyflie.config import CrazyflieDronesExtensionConfig
 from skybrush_ext_crazyflie.driver import CrazyflieDriver
 from skybrush_ext_crazyflie.extension import CrazyflieDronesExtension
 from skybrush_ext_crazyflie.lighthouse import LIGHTHOUSE_LPS_ID
@@ -38,7 +40,7 @@ def test_positioning_system_from_json():
     [
         (None, PositioningSystemType.UWB),
         ("lighthouse", PositioningSystemType.LIGHTHOUSE),
-        ("gps", PositioningSystemType.UWB),
+        ("Lighthouse", PositioningSystemType.LIGHTHOUSE),
     ],
 )
 def test_extension_configures_positioning_system(
@@ -48,9 +50,13 @@ def test_extension_configures_positioning_system(
     ext.log = MagicMock()
     driver = CrazyflieDriver()
     cfg = {} if positioning is None else {"positioning": positioning}
-    ext.configure_driver(driver, cfg)
+    ext.configure_driver(driver, CrazyflieDronesExtensionConfig.model_validate(cfg))
     assert driver.positioning_system_type is expected
-    assert ext.log.warning.called == (positioning == "gps")
+
+
+def test_extension_rejects_unknown_positioning_system():
+    with raises(ValidationError):
+        CrazyflieDronesExtensionConfig.model_validate({"positioning": "gps"})
 
 
 @mark.parametrize(

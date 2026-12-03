@@ -1,8 +1,10 @@
 """Safety fence handling extension for the Crazyflie with our custom firmware."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from struct import Struct
-from typing import Any
+from typing import TYPE_CHECKING
 
 from aiocflib.crazyflie import Crazyflie
 from aiocflib.crazyflie.mem import write_with_checksum
@@ -16,6 +18,9 @@ from .crtp_extensions import (
     FenceLocation,
     FenceType,
 )
+
+if TYPE_CHECKING:
+    from .config import FenceConfig
 
 
 class Fence:
@@ -134,12 +139,14 @@ class FenceConfiguration:
     """Action to take when the fence is breached."""
 
     @classmethod
-    def from_json(cls, obj: Any):
-        """Constructs a fence configuration from its JSON representation used
-        in the configuration object of the extension.
+    def from_config(cls, config: FenceConfig):
+        """Constructs a fence configuration from the fence section of the
+        configuration of the extension.
         """
         result = cls()
-        result.update_from_json(obj or {"enabled": False})
+        result.enabled = config.enabled
+        result.distance = config.distance if config.enabled else 0
+        result.action = config.fence_action
         return result
 
     async def apply(self, fence: Fence, trajectory: TrajectorySpecification) -> None:
@@ -150,20 +157,3 @@ class FenceConfiguration:
             await fence.set_action(self.action)
         else:
             await fence.disable()
-
-    def update_from_json(self, obj: dict[str, Any]) -> None:
-        """Updates a fence configuration from its JSON representation used
-        in the configuration object of the extension.
-        """
-        if not isinstance(obj, dict):
-            raise TypeError(
-                f"{self.__class__.__name__} JSON representation must be a dict"
-            )
-        if "enabled" in obj:
-            self.enabled = bool(obj["enabled"])
-        if "distance" in obj:
-            self.distance = float(obj["distance"])
-        if "action" in obj:
-            self.action = FenceAction.from_config_schema(obj["action"])
-        if self.distance < 0 or not self.enabled:
-            self.distance = 0
