@@ -942,7 +942,7 @@ class CrazyflieUAV(UAVBase):
     @asynccontextmanager
     async def set_and_restore_parameter(
         self, name: str, value: float
-    ) -> AsyncGenerator[None, None]:
+    ) -> AsyncGenerator[None]:
         """Context manager that sets the value of a parameter on the UAV upon
         entering the context and resets it upon exiting.
         """
@@ -1459,7 +1459,7 @@ class CrazyflieHandlerTask:
         """
         try:
             await self._run()
-        except IOError as ex:
+        except OSError as ex:
             self._log.error(
                 f"Error while handling Crazyflie: {str(ex)}",
                 extra={"id": self._uav.id, "telemetry": "ignore"},
