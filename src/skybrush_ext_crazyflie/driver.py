@@ -16,10 +16,13 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiocflib.crazyflie import Crazyflie
 from aiocflib.crazyflie.high_level_commander import TrajectoryType
+from aiocflib.crazyflie.lighthouse import LighthouseConfiguration
+from aiocflib.crazyflie.loco import Vector3D
 from aiocflib.crazyflie.log import LogSession
 from aiocflib.crazyflie.mem import write_with_checksum
 from aiocflib.crtp.crtpstack import MemoryType
 from aiocflib.errors import TimeoutError
+from aiocflib.lighthouse import Sample, collect_sample, stream_matched_samples
 from colour import Color
 from flockwave.gps.vectors import PositionXYZ, VelocityXYZ
 from flockwave.server.command_handlers import (
@@ -46,7 +49,7 @@ from flockwave.server.types import GCSLogMessageSender
 from flockwave.server.utils import color_to_rgb8_triplet, nop, optional_float
 from flockwave.spec.errors import FlockwaveErrorCode
 from flockwave.spec.ids import make_valid_object_id
-from trio import Nursery, open_nursery, sleep
+from trio import Nursery, move_on_after, open_nursery, sleep
 from trio_util import periodic
 
 from .crtp_extensions import (
@@ -60,8 +63,18 @@ from .crtp_extensions import (
     PreflightCheckStatus,
 )
 from .fence import Fence, FenceConfiguration
+from .lighthouse import (
+    LighthouseLocalPositioningSystem,
+    read_lighthouse_configuration,
+    write_lighthouse_configuration,
+)
+from .loco_lps import (
+    LocoLocalPositioningSystem,
+    read_loco_anchor_positions,
+    write_loco_anchor_position,
+)
 from .trajectory import TrajectoryEncoding, encode_trajectory
-from .types import ControllerType
+from .types import ControllerType, PositioningSystemType
 
 if TYPE_CHECKING:
     from flockwave.server.app import SkybrushServer
@@ -104,6 +117,21 @@ class CrazyflieDriver(UAVDriver["CrazyflieUAV"]):
     """Number of seconds that should pass between consecutive status requests sent to a
     drone.
     """
+
+    lighthouse: LighthouseLocalPositioningSystem | None = None
+    """The Lighthouse local positioning system whose configuration the driver
+    keeps in sync on the connected drones; ``None`` if the drones do not use
+    Lighthouse positioning.
+    """
+
+    loco: LocoLocalPositioningSystem | None = None
+    """The Loco local positioning system that reads the anchors from the
+    drones when they connect; ``None`` if the drones do not use Loco
+    positioning.
+    """
+
+    positioning_system_type: PositioningSystemType = PositioningSystemType.UWB
+    """The positioning system that the drones managed by this driver use."""
 
     takeoff_altitude: float = 1
     """Default takeoff altitude for drones managed by this driver, in meters."""
@@ -628,6 +656,32 @@ class CrazyflieUAV(UAVBase):
         """
         await self._get_crazyflie().led_ring.flash()
 
+    async def collect_moving_lighthouse_samples(self, duration: float) -> list[Sample]:
+        """Records the sweep angles that the drone measures while it is
+        moving, for the given number of seconds.
+
+        Returns:
+            one sample for each group of measurements that several base
+            stations made at the same time
+        """
+        samples: list[Sample] = []
+        lighthouse = self._get_crazyflie().lighthouse
+        async with stream_matched_samples(lighthouse) as stream:
+            with move_on_after(duration):
+                async for sample in stream:
+                    samples.append(sample)
+        return samples
+
+    async def collect_static_lighthouse_sample(self, duration: float) -> Sample:
+        """Records the sweep angles that the drone measures while it is
+        stationary, for the given number of seconds.
+
+        Returns:
+            the average sweep angles of each base station that the drone saw
+        """
+        lighthouse = self._get_crazyflie().lighthouse
+        return await collect_sample(lighthouse, duration=duration)
+
     async def enter_low_power_mode(self) -> None:
         """Sends the UAV to a low-power mode where only the radio chip is
         listening for incoming packets.
@@ -650,6 +704,26 @@ class CrazyflieUAV(UAVBase):
             return None
         else:
             return x, y, z
+
+    async def get_lighthouse_configuration(self) -> LighthouseConfiguration:
+        """Reads the Lighthouse configuration of all base stations from the
+        drone.
+
+        Raises:
+            NotSupportedError: if the drone does not support the Lighthouse
+                system
+        """
+        return await read_lighthouse_configuration(self._get_crazyflie())
+
+    async def get_loco_anchor_positions(self) -> dict[int, Vector3D | None]:
+        """Reads the positions of the Loco anchors that the drone has heard
+        from.
+
+        Raises:
+            NotSupportedError: if the drone does not have a Loco positioning
+                deck
+        """
+        return await read_loco_anchor_positions(self._get_crazyflie())
 
     async def get_parameter(self, name: str, fetch: bool = False) -> float:
         """Returns the value of a parameter from the Crazyflie."""
@@ -712,6 +786,22 @@ class CrazyflieUAV(UAVBase):
         to it at least once, possibly during a previous boot.
         """
         return self._last_uploaded_show is not None
+
+    @property
+    def is_connected(self) -> bool:
+        """Returns whether the server is connected to the UAV."""
+        return self._crazyflie is not None
+
+    @property
+    def is_idle_on_ground(self) -> bool:
+        """Returns whether the UAV is known to be on the ground with its motors
+        stopped and not armed.
+        """
+        return (
+            self._airborne is False
+            and self._motors_running is False
+            and not self._armed
+        )
 
     @property
     def is_in_drone_show_mode(self) -> bool:
@@ -948,6 +1038,30 @@ class CrazyflieUAV(UAVBase):
         """
         async with self._get_crazyflie().param.set_and_restore(name, value):
             yield
+
+    async def set_lighthouse_configuration(
+        self, config: LighthouseConfiguration
+    ) -> None:
+        """Replaces the Lighthouse configuration of the drone and makes the
+        changes permanent.
+
+        Raises:
+            NotSupportedError: if the drone does not support the Lighthouse
+                system
+        """
+        await write_lighthouse_configuration(self._get_crazyflie(), config)
+
+    async def set_loco_anchor_position(
+        self, anchor_id: int, position: Vector3D
+    ) -> bool:
+        """Asks the drone to send a new position to a Loco anchor.
+
+        Returns:
+            whether the drone accepted the packet for sending
+        """
+        return await write_loco_anchor_position(
+            self._get_crazyflie(), anchor_id, position
+        )
 
     async def set_home_position(self, pos: tuple[float, float, float] | None) -> None:
         """Sets or clears the home position of the UAV.
@@ -1517,6 +1631,14 @@ class CrazyflieHandlerTask:
                     self._uav.process_drone_show_status_messages, self._status_interval
                 )
                 nursery.start_soon(self._uav.process_log_messages)
+
+                lighthouse = self._uav.driver.lighthouse
+                if lighthouse is not None:
+                    nursery.start_soon(lighthouse.keep_uav_in_sync, self._uav)
+
+                loco = self._uav.driver.loco
+                if loco is not None:
+                    nursery.start_soon(loco.handle_uav_connected, self._uav)
 
                 await self._reupload_last_show_if_needed()
 

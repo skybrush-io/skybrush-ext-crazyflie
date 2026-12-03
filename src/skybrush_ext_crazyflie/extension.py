@@ -4,26 +4,35 @@ from contextlib import AsyncExitStack, ExitStack
 from errno import EACCES
 from functools import partial
 from struct import Struct
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from flockwave.connections.factory import create_connection
 from flockwave.server.ext.base import UAVExtension
+from flockwave.server.ext.lps import LocalPositioningSystemsExtensionAPI
 from flockwave.server.model import ConnectionPurpose
 from trio import open_memory_channel, open_nursery
 from trio.abc import ReceiveChannel, SendChannel
 
 from .connection import BroadcasterFunction, CrazyradioConnection
 from .crtp_extensions import DRONE_SHOW_PORT, DroneShowCommand, FenceAction
-from .driver import CrazyflieDriver
+from .driver import CrazyflieDriver, CrazyflieUAV
 from .fence import FenceConfiguration
 from .led_lights import CrazyflieLEDLightConfigurationManager, LightConfiguration
+from .lighthouse import (
+    LIGHTHOUSE_LPS_ID,
+    LIGHTHOUSE_LPS_TYPE_ID,
+    LighthouseLocalPositioningSystem,
+    LighthouseLocalPositioningSystemType,
+)
+from .loco_lps import (
+    LOCO_LPS_ID,
+    LOCO_LPS_TYPE_ID,
+    LocoLocalPositioningSystem,
+    LocoLocalPositioningSystemType,
+)
 from .mocap import CrazyflieMocapFrameHandler
 from .scanning import CrazyradioScannerTask, ScannerTaskEvent
-from .types import ControllerType
-
-if TYPE_CHECKING:
-    from flockwave.server.ext.motion_capture import MotionCaptureFrame
-
+from .types import ControllerType, PositioningSystemType
 
 __all__ = ("construct", "schema")
 
@@ -54,6 +63,18 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
         driver.status_interval = float(configuration.get("status_interval", 0.5))
         driver.takeoff_altitude = float(configuration.get("takeoff_altitude", 1.0))
         driver.use_test_mode = bool(configuration.get("testing", False))
+
+        positioning_spec = configuration.get("positioning")
+        try:
+            driver.positioning_system_type = PositioningSystemType.from_json(
+                positioning_spec
+            )
+        except ValueError:
+            self.log.warning(
+                f"Unknown positioning system in configuration: {positioning_spec!r}, "
+                f"assuming {PositioningSystemType.UWB.describe()}"
+            )
+            driver.positioning_system_type = PositioningSystemType.UWB
 
         controller_spec = configuration.get("controller")
         try:
@@ -118,8 +139,10 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
     async def _run(self, app, configuration):
         assert self.app is not None
         assert self._driver is not None
+        assert self.log is not None
 
         signals = self.app.import_api("signals")
+        lps_api = self.app.import_api("lps", LocalPositioningSystemsExtensionAPI)
 
         connection_config = configuration.get("connections", [])
 
@@ -140,6 +163,18 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
                     )
                 )
 
+                # Register the local positioning system that the drones use,
+                # if the server needs to manage it
+                positioning_system_type = self._driver.positioning_system_type
+                if positioning_system_type is PositioningSystemType.LIGHTHOUSE:
+                    await self._use_lighthouse_positioning_system(stack, lps_api)
+                elif positioning_system_type is PositioningSystemType.UWB:
+                    self._use_loco_positioning_system(stack, lps_api)
+
+                # Frames of motion capture systems are sent to the drones only
+                # if they use motion capture for positioning
+                uses_mocap = positioning_system_type is PositioningSystemType.MOCAP
+
                 # Register all the connections and ask the app to supervise them
                 num_connections = len(connection_config)
                 for index, spec in enumerate(connection_config):
@@ -154,11 +189,6 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
                     # Create a dedicated LED manager for the connection
                     led_manager = CrazyflieLEDLightConfigurationManager(broadcaster)
 
-                    # Create a dedicated mocap frame handler for the connection
-                    mocap_frame_handler = CrazyflieMocapFrameHandler(
-                        self._driver, broadcaster
-                    )
-
                     # Register the radio connection in the connection registry
                     stack.enter_context(
                         app.connection_registry.use(
@@ -170,25 +200,28 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
                     )
 
                     # Subscribe to the signals that we are interested in:
-                    # mocap frames, show countdown and LED configuration changes
-                    stack.enter_context(
-                        signals.use(
-                            {
-                                "motion_capture:frame": partial(
-                                    self._on_motion_capture_frame_received,
-                                    handler=mocap_frame_handler,
-                                ),
-                                "show:countdown": partial(
-                                    self._on_show_countdown_notification,
-                                    broadcaster=broadcaster,
-                                ),
-                                "show:lights_updated": partial(
-                                    self._on_show_light_configuration_changed,
-                                    led_manager=led_manager,
-                                ),
-                            }
+                    # show countdown and LED configuration changes, and mocap
+                    # frames if the drones use motion capture for positioning
+                    handlers = {
+                        "show:countdown": partial(
+                            self._on_show_countdown_notification,
+                            broadcaster=broadcaster,
+                        ),
+                        "show:lights_updated": partial(
+                            self._on_show_light_configuration_changed,
+                            led_manager=led_manager,
+                        ),
+                    }
+                    if uses_mocap:
+                        # Create a dedicated mocap frame handler for the
+                        # connection
+                        mocap_frame_handler = CrazyflieMocapFrameHandler(
+                            self._driver, broadcaster
                         )
-                    )
+                        handlers["motion_capture:frame"] = (
+                            mocap_frame_handler.on_frame_received
+                        )
+                    stack.enter_context(signals.use(handlers))
 
                     # Run a background task that manages the LED lights of the
                     # connected drones
@@ -219,14 +252,83 @@ class CrazyflieDronesExtension(UAVExtension[CrazyflieDriver]):
                         if uav:
                             nursery.start_soon(uav.run, disposer)
 
-    def _on_motion_capture_frame_received(
-        self,
-        sender,
-        *,
-        frame: "MotionCaptureFrame",
-        handler: CrazyflieMocapFrameHandler,
+    async def _use_lighthouse_positioning_system(
+        self, stack: ExitStack, lps_api: LocalPositioningSystemsExtensionAPI
     ) -> None:
-        handler.notify_frame(frame)
+        """Registers the Lighthouse local positioning system and its type, and
+        lets the driver keep its configuration in sync on the connected drones.
+        Both are unregistered when the given exit stack is closed.
+
+        The configuration of the Lighthouse system is loaded from the data
+        directory of the extension and saved there every time it changes.
+        """
+        assert self._driver is not None
+
+        stack.enter_context(
+            lps_api.use_lps_type(
+                LIGHTHOUSE_LPS_TYPE_ID,
+                LighthouseLocalPositioningSystemType(self._find_uav_by_id, self.log),
+            )
+        )
+        lighthouse = stack.enter_context(
+            lps_api.create_and_use_lps(LIGHTHOUSE_LPS_TYPE_ID, id=LIGHTHOUSE_LPS_ID)
+        )
+        assert isinstance(lighthouse, LighthouseLocalPositioningSystem)
+
+        await lighthouse.use_configuration_file(self.get_data_dir() / "lighthouse.json")
+
+        self._driver.lighthouse = lighthouse
+        stack.callback(setattr, self._driver, "lighthouse", None)
+
+    def _use_loco_positioning_system(
+        self, stack: ExitStack, lps_api: LocalPositioningSystemsExtensionAPI
+    ) -> None:
+        """Registers the Loco local positioning system and its type, and lets
+        the driver read the anchors from the drones when they connect. Both
+        are unregistered when the given exit stack is closed.
+        """
+        assert self._driver is not None
+
+        stack.enter_context(
+            lps_api.use_lps_type(
+                LOCO_LPS_TYPE_ID,
+                LocoLocalPositioningSystemType(self._get_connected_uavs, self.log),
+            )
+        )
+        loco = stack.enter_context(
+            lps_api.create_and_use_lps(LOCO_LPS_TYPE_ID, id=LOCO_LPS_ID)
+        )
+        assert isinstance(loco, LocoLocalPositioningSystem)
+
+        self._driver.loco = loco
+        stack.callback(setattr, self._driver, "loco", None)
+
+    def _get_connected_uavs(self) -> list[CrazyflieUAV]:
+        """Returns the Crazyflie UAVs managed by this extension that the server
+        is currently connected to.
+        """
+        if self.app is None:
+            return []
+        result = []
+        for uav_id in self.app.object_registry.ids_by_type(CrazyflieUAV):
+            uav = self._find_uav_by_id(uav_id)
+            if uav is not None and uav.is_connected:
+                result.append(uav)
+        return result
+
+    def _find_uav_by_id(self, uav_id: str) -> CrazyflieUAV | None:
+        """Returns the Crazyflie UAV with the given ID that is managed by this
+        extension, or ``None`` if there is no such UAV.
+        """
+        if self.app is None:
+            return None
+        try:
+            uav = self.app.object_registry.find_by_id(uav_id)
+        except KeyError:
+            return None
+        if isinstance(uav, CrazyflieUAV) and uav.driver is self._driver:
+            return uav
+        return None
 
     def _on_show_countdown_notification(
         self,
@@ -295,6 +397,19 @@ schema = {
                 "upload. This is an advanced option."
             ),
             "propertyOrder": 2000,
+        },
+        "positioning": {
+            "title": "Positioning system",
+            "type": "string",
+            "default": PositioningSystemType.UWB.value,
+            "enum": [system.value for system in PositioningSystemType],
+            "options": {
+                "enum_titles": [system.describe() for system in PositioningSystemType],
+            },
+            "description": (
+                "Specifies the positioning system that the drones use. All "
+                "drones are assumed to use the same positioning system."
+            ),
         },
         "debug": {
             "type": "boolean",

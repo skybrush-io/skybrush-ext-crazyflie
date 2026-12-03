@@ -5,11 +5,11 @@ description = "Support for Crazyflie drones"
 authors = [{ name = "Tamas Nepusz", email = "tamas@collmot.com" }]
 license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
-dependencies = ["aiocflib>=5.3.0,<6.0.0"]
+dependencies = ["aiocflib[lighthouse]>=5.3.0,<6.0.0"]
 
 [dependency-groups]
 dev = [
-  "flockwave-server>=2.64.0",
+  "flockwave-server>=2.65.0",
   "pytest>=8.4.1",
   "pytest-datadir>=1.8.0",
   "pytest-trio>=0.8.0",

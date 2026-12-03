@@ -2,6 +2,7 @@
 id_format = "{0:02}"
 connections = ["crazyradio://0/80/2M/E7E7E7E7"]
 debug = false
+positioning = "uwb"
 status_interval = 0.5
 takeoff_altitude = 1.0
 testing = false
