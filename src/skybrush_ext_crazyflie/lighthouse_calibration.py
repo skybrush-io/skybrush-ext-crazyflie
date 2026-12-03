@@ -24,13 +24,12 @@ from aiocflib.lighthouse import (
     Sample,
     estimate_geometry,
 )
-from trio import to_thread
-
 from flockwave.server.model.commands import (
     Progress,
     ProgressEventsWithSuspension,
     Suspend,
 )
+from trio import to_thread
 
 if TYPE_CHECKING:
     from .lighthouse import LighthouseUAV

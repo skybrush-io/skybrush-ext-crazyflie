@@ -25,15 +25,14 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from aiocflib.crazyflie.loco import Vector3D
 from flockwave.gps.vectors import PositionXYZ
-from flockwave.spec.errors import FlockwaveErrorCode
-from trio import Lock, sleep
-
 from flockwave.server.errors import NotSupportedError
 from flockwave.server.ext.lps.model import (
     Anchor,
     LocalPositioningSystem,
     LocalPositioningSystemType,
 )
+from flockwave.spec.errors import FlockwaveErrorCode
+from trio import Lock, sleep
 
 if TYPE_CHECKING:
     from aiocflib.crazyflie import Crazyflie

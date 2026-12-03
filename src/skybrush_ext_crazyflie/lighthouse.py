@@ -29,10 +29,6 @@ from aiocflib.crazyflie.lighthouse import (
 )
 from aiocflib.lighthouse import Sample
 from flockwave.gps.vectors import PositionXYZ
-from flockwave.spec.errors import FlockwaveErrorCode
-from trio import move_on_after, sleep
-from trio_util import AsyncValue
-
 from flockwave.server.errors import NotSupportedError
 from flockwave.server.ext.lps.model import (
     Anchor,
@@ -40,6 +36,9 @@ from flockwave.server.ext.lps.model import (
     LocalPositioningSystemType,
 )
 from flockwave.server.model.commands import Progress, ProgressEventsWithSuspension
+from flockwave.spec.errors import FlockwaveErrorCode
+from trio import move_on_after, sleep
+from trio_util import AsyncValue
 
 from .lighthouse_calibration import (
     LighthouseGeometryEstimation,
