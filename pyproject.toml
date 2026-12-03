@@ -1,6 +1,6 @@
 [project]
 name = "skybrush_ext_crazyflie"
-version = "1.1.1"
+version = "1.1.2"
 description = "Support for Crazyflie drones"
 authors = [{ name = "Tamas Nepusz", email = "tamas@collmot.com" }]
 license = "GPL-3.0-or-later"
