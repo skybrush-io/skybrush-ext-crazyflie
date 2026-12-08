@@ -5,6 +5,7 @@ extension.
 import json
 from collections.abc import Callable
 from contextlib import aclosing
+from copy import deepcopy
 from math import cos, dist, isclose, pi, sin
 from pathlib import Path
 from types import SimpleNamespace
@@ -391,17 +392,22 @@ async def test_lighthouse_lps_has_no_configuration_initially():
 
 
 async def test_lighthouse_lps_configuration_creates_anchors():
+    # Base station 4 has geometry only in the cfclient file; give it
+    # calibration data to make it a complete base station
+    configuration = deepcopy(CFCLIENT_CONFIGURATION)
+    configuration["calibs"]["3"] = configuration["calibs"]["0"]
+
     lps = create_lps()
     updates = []
 
     with lps.on_updated.connected_to(updates.append, sender=lps):
-        await lps.configure(CFCLIENT_CONFIGURATION)
+        await lps.configure(configuration)
 
     assert updates == [lps]
-    assert await lps.get_configuration() == CFCLIENT_CONFIGURATION
-    assert [anchor.id for anchor in lps.anchors] == ["1", "4", "6"]
+    assert await lps.get_configuration() == configuration
+    assert [anchor.id for anchor in lps.anchors] == ["1", "4"]
 
-    first, second, third = lps.anchors
+    first, second = lps.anchors
     assert first.active and second.active
     assert first.position is not None
     assert (first.position.x, first.position.y, first.position.z) == (-2, 1.5, 2.5)
@@ -411,16 +417,21 @@ async def test_lighthouse_lps_configuration_creates_anchors():
     assert_quaternions_close(second.attitude, (0, -sin(pi / 12), 0, cos(pi / 12)))
     assert not first.errors and not second.errors
 
-    # Base station 6 has calibration data but no geometry
-    assert not third.active
-    assert third.position is None and third.attitude is None
-    assert list(third.errors) == [FlockwaveErrorCode.CONFIGURATION_ERROR]
+
+async def test_lighthouse_lps_ignores_incomplete_base_stations():
+    # Base station 4 has geometry only, base station 6 has calibration data only
+    lps = create_lps()
+    await lps.configure(CFCLIENT_CONFIGURATION)
+    assert [anchor.id for anchor in lps.anchors] == ["1"]
 
 
 async def test_lighthouse_lps_flags_invalid_rotation_matrices():
     lps = create_lps()
     await lps.configure(
-        {"geos": {"0": {"origin": [0, 0, 0], "rotation": [[0, 0, 0]] * 3}}}
+        {
+            "geos": {"0": {"origin": [0, 0, 0], "rotation": [[0, 0, 0]] * 3}},
+            "calibs": {"0": CFCLIENT_CONFIGURATION["calibs"]["0"]},
+        }
     )
     (anchor,) = lps.anchors
     assert anchor.position is not None and anchor.attitude is None
@@ -1019,7 +1030,7 @@ async def test_extension_saves_and_restores_lighthouse_configuration(
     ):
         assert driver.lighthouse is not None
         assert await driver.lighthouse.get_configuration() == CFCLIENT_CONFIGURATION
-        assert [anchor.id for anchor in driver.lighthouse.anchors] == ["1", "4", "6"]
+        assert [anchor.id for anchor in driver.lighthouse.anchors] == ["1"]
 
         # Clearing the configuration deletes the file
         await driver.lighthouse.configure({})

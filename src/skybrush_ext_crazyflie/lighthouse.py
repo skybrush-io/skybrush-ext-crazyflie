@@ -492,12 +492,19 @@ class LighthouseLocalPositioningSystem(
                 )
 
     def _update_anchors(self) -> None:
-        """Updates the list of anchors from the current configuration."""
+        """Updates the list of anchors from the current configuration.
+
+        Only base stations with both geometry and calibration data become
+        anchors. Drones may keep leftover data of base stations that are not
+        part of the current setup.
+        """
         config = self._configuration
         self.anchors = (
             [
-                create_base_station_anchor(index, config.geometries.get(index))
-                for index in sorted(config.bs_ids)
+                create_base_station_anchor(index, config.geometries[index])
+                for index in sorted(
+                    config.geometries.keys() & config.calibrations.keys()
+                )
             ]
             if config
             else []
@@ -670,9 +677,7 @@ async def write_lighthouse_configuration(
     await lighthouse.persist()
 
 
-def create_base_station_anchor(
-    index: int, geometry: LighthouseBsGeometry | None
-) -> Anchor:
+def create_base_station_anchor(index: int, geometry: LighthouseBsGeometry) -> Anchor:
     """Creates an anchor that represents the base station with the given
     zero-based index.
 
@@ -680,15 +685,11 @@ def create_base_station_anchor(
     stations.
     """
     anchor = Anchor(id=str(index + 1))
-    if geometry is None:
-        anchor.active = False
+    anchor.position = PositionXYZ(*geometry.origin)
+    try:
+        anchor.attitude = quaternion_from_rotation_matrix(geometry.rotation_matrix)
+    except ValueError:
         anchor.errors.ensure(FlockwaveErrorCode.CONFIGURATION_ERROR)
-    else:
-        anchor.position = PositionXYZ(*geometry.origin)
-        try:
-            anchor.attitude = quaternion_from_rotation_matrix(geometry.rotation_matrix)
-        except ValueError:
-            anchor.errors.ensure(FlockwaveErrorCode.CONFIGURATION_ERROR)
     return anchor
 
 
