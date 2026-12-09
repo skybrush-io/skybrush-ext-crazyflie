@@ -5,7 +5,7 @@ description = "Support for Crazyflie drones"
 authors = [{ name = "Tamas Nepusz", email = "tamas@collmot.com" }]
 license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
-dependencies = ["aiocflib[lighthouse]>=5.3.0,<6.0.0"]
+dependencies = ["aiocflib[lighthouse]>=5.5.0,<6.0.0"]
 
 [dependency-groups]
 dev = [
