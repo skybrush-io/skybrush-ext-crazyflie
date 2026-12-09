@@ -73,6 +73,7 @@ from .loco_lps import (
     read_loco_anchor_positions,
     write_loco_anchor_position,
 )
+from .rssi import rssi_dbm_to_percentage
 from .trajectory import TrajectoryEncoding, encode_trajectory
 from .types import ControllerType, PositioningSystemType
 
@@ -600,6 +601,12 @@ class CrazyflieUAV(UAVBase):
     _motors_running: bool | None
     """Whether the motors are running; ``None`` means "not known yet"."""
 
+    _rssi_seen: bool
+    """Whether the radio has reported the signal strength of the UAV since the
+    last connection attempt. Radios that cannot measure the signal strength
+    never report it.
+    """
+
     _crazyflie: Crazyflie | None
     _fence: Fence | None
     _log_session: LogSession | None
@@ -981,6 +988,7 @@ class CrazyflieUAV(UAVBase):
                     position_xyz=self._position,
                     debug=message,
                     heading=status.yaw / 10,
+                    rssi=self._get_rssi_for_status(cf),
                 )
                 self.notify_updated()
 
@@ -1333,6 +1341,22 @@ class CrazyflieUAV(UAVBase):
 
         self.notify_updated()
 
+    def _get_rssi_for_status(self, cf: Crazyflie) -> list[int]:
+        """Returns the RSSI values to report in the status of the UAV, one per
+        channel.
+
+        The list is empty as long as the radio has not reported the signal
+        strength since the last connection attempt. Radios that cannot measure
+        it (e.g., a Crazyradio PA) never report it. After the first report,
+        missing measurements are reported as -1 ("unknown").
+        """
+        rssi = rssi_dbm_to_percentage(cf.rssi.value)
+        if rssi is not None:
+            self._rssi_seen = True
+            return [rssi]
+        else:
+            return [-1] if self._rssi_seen else []
+
     def _reset_status_variables(self) -> None:
         """Resets the status variables of the UAV, typically after connecting
         to the UAV or after re-establishing a connection.
@@ -1343,6 +1367,7 @@ class CrazyflieUAV(UAVBase):
         self._crashed = None
         self._fence_breached = False
         self._motors_running = None
+        self._rssi_seen = False
         self._battery = BatteryInfo()
         self._position = PositionXYZ()
         self._show_execution_stage = DroneShowExecutionStage.UNKNOWN
